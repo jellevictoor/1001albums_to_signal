@@ -4,6 +4,7 @@ from pathlib import Path
 import requests
 
 import config
+import journal
 from signal_store import AccountStore
 
 # Must exceed signal-cli-rest-api's own send timeout (120s), so that a slow
@@ -20,7 +21,7 @@ def _post_send(recipients, message, image_base64=None):
     if image_base64:
         payload["base64_attachments"] = [f"data:image/jpeg;base64,{image_base64}"]
 
-    response = requests.post(f"{config.SIGNAL_API_URL}/v2/send", json=payload, timeout=SEND_TIMEOUT)
+    response = journal.request("POST", f"{config.SIGNAL_API_URL}/v2/send", json=payload, timeout=SEND_TIMEOUT)
     if not response.ok:
         print(f"Signal API error {response.status_code}: {response.text}")
     response.raise_for_status()

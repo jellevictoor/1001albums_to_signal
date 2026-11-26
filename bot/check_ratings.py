@@ -3,12 +3,13 @@
 import argparse
 import math
 import sys
-from datetime import UTC, datetime
 
 import requests
 
 import config
-from main import fetch_group_data, load_state, save_state
+import journal
+from database import Database, Vote
+from main import fetch_group_data, open_database
 from signal_client import send_group_message
 
 RATING_THRESHOLD = 0.8  # Post when 80% of members have rated
@@ -19,7 +20,7 @@ ALBUMS_PER_RUN = 2
 def fetch_album_reviews(album_uuid):
     """Fetch individual reviews for a specific album."""
     url = f"{config.ALBUMS_API_URL}/albums/{album_uuid}"
-    response = requests.get(url, timeout=30)
+    response = journal.request("GET", url, timeout=30)
     response.raise_for_status()
     return response.json()
 
@@ -29,10 +30,10 @@ def has_rated(review):
     return isinstance(review.get("rating"), (int, float))
 
 
-def format_ratings_message(album_data, reviews_data, group_rating):
+def format_ratings_message(album, reviews_data):
     """Format a ratings summary message."""
-    artist = album_data["artist"]
-    name = album_data["name"]
+    artist = album.artist
+    name = album.name
     reviews = reviews_data.get("reviews", [])
 
     rated = [r for r in reviews if has_rated(r)]
@@ -57,21 +58,14 @@ def format_ratings_message(album_data, reviews_data, group_rating):
     return "\n".join(lines)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true", help="Print messages instead of sending")
-    args = parser.parse_args()
-
-    state = load_state()
-    tracked = state.get("tracked_albums", [])
-    pending = [a for a in tracked if not a.get("ratings_posted")]
-
+def check_pending(db: Database, dry_run):
+    pending = db.pending_albums()
     if not pending:
         print("No albums pending rating checks.")
         return
 
     # Least recently checked first, so every pending album gets its turn across runs
-    batch = sorted(pending, key=lambda a: a.get("last_checked", ""))[:ALBUMS_PER_RUN]
+    batch = pending[:ALBUMS_PER_RUN]
     print(f"{len(pending)} album(s) pending, checking {len(batch)} this run...")
 
     # Fetch group data to get member count
@@ -91,9 +85,10 @@ def main():
     print(f"Group has {member_count} members, need {required_votes} votes (80%)")
 
     for album in batch:
-        uuid = album["uuid"]
-        print(f"Checking: {album['artist']} - {album['name']} ({uuid})")
-        album["last_checked"] = datetime.now(UTC).isoformat()
+        uuid = album.uuid
+        print(f"Checking: {album.artist} - {album.name} ({uuid})")
+        if not dry_run:
+            db.mark_checked(uuid)
 
         try:
             reviews_data = fetch_album_reviews(uuid)
@@ -102,6 +97,11 @@ def main():
             continue
 
         reviews = reviews_data.get("reviews", [])
+        db.record_votes(
+            uuid,
+            [Vote.from_api(r.get("projectName", "?"), r.get("rating"), r.get("review")) for r in reviews],
+            source="rating-check",
+        )
         rated_count = sum(1 for r in reviews if has_rated(r))
         print(f"  {rated_count}/{member_count} ratings in")
 
@@ -109,10 +109,10 @@ def main():
             print(f"  Not enough votes yet (need {required_votes})")
             continue
 
-        message = format_ratings_message(album, reviews_data, group_data)
+        message = format_ratings_message(album, reviews_data)
         print(f"  Threshold reached! Posting summary.")
 
-        if args.dry_run:
+        if dry_run:
             print(f"\n--- DRY RUN ---\n{message}\n---\n")
             continue
 
@@ -123,12 +123,17 @@ def main():
             print(f"  Failed to send: {e}")
             continue
 
-        album["ratings_posted"] = True
+        db.mark_posted(uuid)
 
-    if args.dry_run:
-        return
-    save_state(state)
+
+def main(db):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="Print messages instead of sending")
+    args = parser.parse_args()
+    check_pending(db, args.dry_run)
 
 
 if __name__ == "__main__":
-    main()
+    database = open_database()
+    with journal.recorded_run(database, "rating-check", sys.argv[1:]):
+        main(database)

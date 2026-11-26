@@ -1,115 +1,111 @@
-import json
-import sys
-
 import pytest
 import requests
 
 import check_ratings
-import main
-
-
-@pytest.fixture
-def state_file(tmp_path, monkeypatch):
-    path = tmp_path / "album_state.json"
-    monkeypatch.setattr(main, "STATE_FILE", str(path))
-    return path
-
-
-def tracked(uuid, posted):
-    return {"uuid": uuid, "name": f"Album {uuid}", "artist": "Artist", "ratings_posted": posted}
-
-
-def write_state(path, albums):
-    path.write_text(json.dumps({"tracked_albums": albums}))
-
-
-def tracked_uuids(path):
-    return [a["uuid"] for a in json.loads(path.read_text())["tracked_albums"]]
-
-
-def test_unposted_album_survives_when_newer_albums_are_tracked(state_file):
-    write_state(state_file, [tracked("old", posted=False)] + [tracked(f"p{i}", posted=True) for i in range(13)])
-
-    main.track_album({"uuid": "new", "name": "New", "artist": "Artist"})
-
-    assert "old" in tracked_uuids(state_file)
-
-
-def test_posted_albums_are_pruned_beyond_the_window(state_file):
-    write_state(state_file, [tracked(f"p{i}", posted=True) for i in range(14)])
-
-    main.track_album({"uuid": "new", "name": "New", "artist": "Artist"})
-
-    assert tracked_uuids(state_file) == [f"p{i}" for i in range(1, 14)] + ["new"]
-
+from database import Database
 
 MEMBERS = [{"name": f"m{i}"} for i in range(5)]
 
 
+def reviews(votes):
+    return {"reviews": [{"projectName": m["name"], "rating": 4} for m in MEMBERS[:votes]]}
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(tmp_path / "bot.db")
+
+
+def track(db, *uuids):
+    for uuid in uuids:
+        db.track_album({"uuid": uuid, "name": f"Album {uuid}", "artist": "Artist"})
+
+
 @pytest.fixture
 def api(monkeypatch):
-    """Fake 1001albums API; records which albums were fetched. Albums in `failing` raise."""
-    calls = []
-    failing = set()
+    """Fake 1001albums API and Signal; records album fetches and sends. Albums in `failing` raise."""
+    api.calls, api.failing, api.sent, api.votes = [], set(), [], 2
 
     def fetch_album_reviews(uuid):
-        calls.append(uuid)
-        if uuid in failing:
+        api.calls.append(uuid)
+        if uuid in api.failing:
             raise requests.HTTPError("500 Server Error")
-        return {"reviews": [{"projectName": m["name"], "rating": 4} for m in MEMBERS[:2]]}
+        return reviews(api.votes)
 
     monkeypatch.setattr(check_ratings, "fetch_group_data", lambda: {"members": MEMBERS})
     monkeypatch.setattr(check_ratings, "fetch_album_reviews", fetch_album_reviews)
-    monkeypatch.setattr(check_ratings, "send_group_message", lambda message: None)
-    api.calls, api.failing = calls, failing
+    monkeypatch.setattr(check_ratings, "send_group_message", api.sent.append)
     return api
 
 
-def run_check(monkeypatch, *flags):
-    monkeypatch.setattr(sys, "argv", ["check_ratings.py", *flags])
-    check_ratings.main()
+def pending(db):
+    return [a.uuid for a in db.pending_albums()]
 
 
-def test_dry_run_leaves_state_untouched(state_file, api, monkeypatch):
-    write_state(state_file, [tracked("a", posted=False)])
-    before = state_file.read_text()
-    api.calls.clear()
-    monkeypatch.setattr(
-        check_ratings,
-        "fetch_album_reviews",
-        lambda uuid: {"reviews": [{"projectName": m["name"], "rating": 4} for m in MEMBERS]},
-    )
-    monkeypatch.setattr(check_ratings, "send_group_message", pytest.fail)
+def test_album_is_posted_once_enough_members_voted(db, api):
+    track(db, "a")
+    api.votes = 4
 
-    run_check(monkeypatch, "--dry-run")
+    check_ratings.check_pending(db, dry_run=False)
 
-    assert state_file.read_text() == before
+    assert len(api.sent) == 1
+    assert pending(db) == []
 
 
-def test_a_run_checks_a_bounded_batch(state_file, api, monkeypatch):
-    write_state(state_file, [tracked(f"a{i}", posted=False) for i in range(5)])
+def test_dry_run_posts_nothing_and_leaves_albums_pending(db, api):
+    track(db, "a")
+    api.votes = 5
 
-    run_check(monkeypatch)
+    check_ratings.check_pending(db, dry_run=True)
+
+    assert api.sent == []
+    assert pending(db) == ["a"]
+
+
+def test_a_run_checks_a_bounded_batch(db, api):
+    track(db, *[f"a{i}" for i in range(5)])
+
+    check_ratings.check_pending(db, dry_run=False)
 
     assert len(api.calls) == check_ratings.ALBUMS_PER_RUN
 
 
-def test_consecutive_runs_rotate_through_pending_albums(state_file, api, monkeypatch):
+def test_consecutive_runs_rotate_through_pending_albums(db, api):
     uuids = [f"a{i}" for i in range(2 * check_ratings.ALBUMS_PER_RUN)]
-    write_state(state_file, [tracked(u, posted=False) for u in uuids])
+    track(db, *uuids)
 
-    run_check(monkeypatch)
-    run_check(monkeypatch)
+    check_ratings.check_pending(db, dry_run=False)
+    check_ratings.check_pending(db, dry_run=False)
 
     assert sorted(api.calls) == sorted(uuids)
 
 
-def test_a_failing_album_does_not_block_the_queue(state_file, api, monkeypatch):
+def test_a_failing_album_does_not_block_the_queue(db, api):
     uuids = [f"a{i}" for i in range(2 * check_ratings.ALBUMS_PER_RUN)]
-    write_state(state_file, [tracked(u, posted=False) for u in uuids])
+    track(db, *uuids)
     api.failing.add("a0")
 
-    run_check(monkeypatch)
-    run_check(monkeypatch)
+    check_ratings.check_pending(db, dry_run=False)
+    check_ratings.check_pending(db, dry_run=False)
 
     assert api.calls.count("a0") == 1
+
+
+def test_every_check_records_each_members_vote(db, api, monkeypatch):
+    track(db, "a")
+    monkeypatch.setattr(check_ratings, "fetch_album_reviews", lambda uuid: {"reviews": [
+        {"projectName": "m0", "rating": 4, "review": "great"},
+        {"projectName": "m1", "rating": "did-not-listen"},
+        {"projectName": "m2", "rating": None},
+    ]})
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    rows = db.execute(
+        "SELECT album_uuid, member, rating, did_not_listen, review, source FROM vote_observations ORDER BY member"
+    ).fetchall()
+    assert rows == [
+        ("a", "m0", 4, 0, "great", "rating-check"),
+        ("a", "m1", None, 1, None, "rating-check"),
+        ("a", "m2", None, 0, None, "rating-check"),
+    ]

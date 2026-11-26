@@ -7,3 +7,7 @@ SIGNAL_API_URL = os.environ.get("SIGNAL_API_URL", "http://signal:8080")
 
 ALBUMS_API_URL = f"https://1001albumsgenerator.com/api/v1/groups/{ALBUMS_PROJECT_NAME}"
 SIGNAL_CLI_DATA_DIR = os.environ.get("SIGNAL_CLI_DATA_DIR", "/signal-cli/data")
+
+DB_FILE = os.environ.get("DB_FILE", "/data/bot.db")
+# Pre-database state, imported into DB_FILE once
+LEGACY_STATE_FILE = os.environ.get("STATE_FILE", "/data/album_state.json")

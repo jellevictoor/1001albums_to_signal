@@ -1,69 +1,34 @@
 #!/usr/bin/env python3
 import argparse
 import base64
-import json
-import os
 import sys
 import time
 
 import requests
 
 import config
+import journal
+from database import Database
 from signal_client import send_group_message
 
-STATE_FILE = os.environ.get("STATE_FILE", "/data/album_state.json")
 
-
-def load_state():
-    """Load tracked album state from disk."""
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE) as f:
-            return json.load(f)
-    return {"tracked_albums": []}
-
-
-def save_state(state):
-    """Save tracked album state to disk."""
-    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
-
-
-def track_album(album):
-    """Add current album to tracking state so ratings can be checked later."""
-    state = load_state()
-    tracked = state["tracked_albums"]
-    uuid = album.get("uuid")
-    if not uuid:
-        return
-    # Don't add duplicates
-    if any(a["uuid"] == uuid for a in tracked):
-        return
-    tracked.append({
-        "uuid": uuid,
-        "name": album.get("name", "Unknown"),
-        "artist": album.get("artist", "Unknown"),
-        "ratings_posted": False,
-    })
-    # Prune posted albums beyond the last 14; unposted ones stay until their ratings are posted
-    window_start = len(tracked) - 14
-    state["tracked_albums"] = [
-        a for i, a in enumerate(tracked) if i >= window_start or not a["ratings_posted"]
-    ]
-    save_state(state)
-    print(f"Tracking album for ratings: {album.get('artist')} - {album.get('name')}")
+def open_database():
+    """Composition root for persistence; migrates the pre-database JSON state on first use."""
+    db = Database(config.DB_FILE)
+    db.import_legacy_state(config.LEGACY_STATE_FILE)
+    return db
 
 
 def fetch_group_data():
     """Fetch full group data from 1001albumsgenerator API."""
-    response = requests.get(config.ALBUMS_API_URL, timeout=30)
+    response = journal.request("GET", config.ALBUMS_API_URL, timeout=30)
     response.raise_for_status()
     return response.json()
 
 
 def download_image(url):
     """Download image and return as base64 string."""
-    response = requests.get(url, timeout=30)
+    response = journal.request("GET", url, timeout=30)
     response.raise_for_status()
     return base64.b64encode(response.content).decode("utf-8")
 
@@ -162,7 +127,7 @@ def format_milestone_message(group_data):
     return "\n".join(lines)
 
 
-def main():
+def main(db):
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="Print messages instead of sending to Signal")
     parser.add_argument("--force-milestone", action="store_true", help="Force milestone message regardless of album count")
@@ -190,7 +155,8 @@ def main():
     print(f"Album: {album.get('name')} by {album.get('artist')}")
 
     # Track this album so the ratings checker can pick it up later
-    track_album(album)
+    db.track_album(album)
+    print(f"Tracking album for ratings: {album.get('artist')} - {album.get('name')}")
 
     album_count = group_data.get("numberOfGeneratedAlbums", 0)
     total_albums = group_data.get("totalAlbums", 1001)
@@ -249,4 +215,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    database = open_database()
+    with journal.recorded_run(database, "album-bot", sys.argv[1:]):
+        main(database)

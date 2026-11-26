@@ -80,6 +80,19 @@ For step 3 the bot needs signal-cli's data directory mounted read-write
 (`SIGNAL_CLI_DATA_DIR`, default `/signal-cli/data`); `docker-compose.yml`
 mounts the `signal-data` volume accordingly.
 
+## Data
+
+Everything the bot sees and does is kept in sqlite at `/data/bot.db` (`DB_FILE`) on the `bot-data` volume:
+
+| Table | Contents |
+|---|---|
+| `albums` | Album facts and raw JSON; for tracked albums, when they were last checked and when their ratings were posted |
+| `runs` | Every job run: arguments, full output, how it ended |
+| `http_exchanges` | Every API and Signal request with its response or error (attachments summarised) |
+| `vote_observations` | Each member's vote every time an album is checked |
+
+`python backfill.py` loads every member's full history once; those votes carry `source = 'backfill'` and no real timestamp.
+
 ## Tests
 
 ```bash
