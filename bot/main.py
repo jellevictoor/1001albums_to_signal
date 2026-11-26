@@ -45,8 +45,11 @@ def track_album(album):
         "artist": album.get("artist", "Unknown"),
         "ratings_posted": False,
     })
-    # Only keep last 14 albums to avoid unbounded growth
-    state["tracked_albums"] = tracked[-14:]
+    # Prune posted albums beyond the last 14; unposted ones stay until their ratings are posted
+    window_start = len(tracked) - 14
+    state["tracked_albums"] = [
+        a for i, a in enumerate(tracked) if i >= window_start or not a["ratings_posted"]
+    ]
     save_state(state)
     print(f"Tracking album for ratings: {album.get('artist')} - {album.get('name')}")
 

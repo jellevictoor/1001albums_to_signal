@@ -47,7 +47,7 @@ services:
       ofelia.job-run.album-bot.environment: '["ALBUMS_PROJECT_NAME=${ALBUMS_PROJECT_NAME}", "SIGNAL_PHONE_NUMBER=${SIGNAL_PHONE_NUMBER}", "SIGNAL_GROUP_ID=${SIGNAL_GROUP_ID}", "SIGNAL_API_URL=http://signal:8080"]'
       ofelia.job-run.album-bot.volume: '["1001albums_to_signal_bot-data:/data", "1001albums_to_signal_signal-data:/signal-cli"]'
       ofelia.job-run.album-bot.delete: "true"
-      ofelia.job-run.rating-check.schedule: "${RATING_SCHEDULE:-0 0 12,18,22 * * *}"
+      ofelia.job-run.rating-check.schedule: "${RATING_SCHEDULE:-0 0 8-23 * * *}"
       ofelia.job-run.rating-check.image: "ghcr.io/jellevictoor/1001albums_to_signal:latest"
       ofelia.job-run.rating-check.network: "1001albums_to_signal_album-net"
       ofelia.job-run.rating-check.command: "python check_ratings.py"

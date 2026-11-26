@@ -3,7 +3,7 @@
 import argparse
 import math
 import sys
-import time
+from datetime import UTC, datetime
 
 import requests
 
@@ -12,7 +12,8 @@ from main import fetch_group_data, load_state, save_state
 from signal_client import send_group_message
 
 RATING_THRESHOLD = 0.8  # Post when 80% of members have rated
-API_DELAY = 20  # Seconds between album API calls (rate limit: 3 req/60s)
+# The API allows 3 requests per 60s: one group fetch plus this many album fetches fits without waiting.
+ALBUMS_PER_RUN = 2
 
 
 def fetch_album_reviews(album_uuid):
@@ -69,7 +70,9 @@ def main():
         print("No albums pending rating checks.")
         return
 
-    print(f"Checking ratings for {len(pending)} album(s)...")
+    # Least recently checked first, so every pending album gets its turn across runs
+    batch = sorted(pending, key=lambda a: a.get("last_checked", ""))[:ALBUMS_PER_RUN]
+    print(f"{len(pending)} album(s) pending, checking {len(batch)} this run...")
 
     # Fetch group data to get member count
     try:
@@ -87,14 +90,10 @@ def main():
     required_votes = math.ceil(member_count * RATING_THRESHOLD)
     print(f"Group has {member_count} members, need {required_votes} votes (80%)")
 
-    posted_any = False
-    for i, album in enumerate(pending):
-        if i > 0:
-            print(f"Waiting {API_DELAY}s for rate limit...")
-            time.sleep(API_DELAY)
-
+    for album in batch:
         uuid = album["uuid"]
         print(f"Checking: {album['artist']} - {album['name']} ({uuid})")
+        album["last_checked"] = datetime.now(UTC).isoformat()
 
         try:
             reviews_data = fetch_album_reviews(uuid)
@@ -115,23 +114,20 @@ def main():
 
         if args.dry_run:
             print(f"\n--- DRY RUN ---\n{message}\n---\n")
-        else:
-            try:
-                send_group_message(message)
-                print(f"  Ratings posted!")
-            except requests.RequestException as e:
-                print(f"  Failed to send: {e}")
-                continue
+            continue
 
-        # Mark as posted
+        try:
+            send_group_message(message)
+            print(f"  Ratings posted!")
+        except requests.RequestException as e:
+            print(f"  Failed to send: {e}")
+            continue
+
         album["ratings_posted"] = True
-        posted_any = True
 
-    if posted_any:
-        save_state(state)
-        print("State saved.")
-    else:
-        print("No albums ready to post.")
+    if args.dry_run:
+        return
+    save_state(state)
 
 
 if __name__ == "__main__":
