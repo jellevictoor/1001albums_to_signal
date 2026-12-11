@@ -86,6 +86,7 @@ class TrackedAlbum:
     uuid: str
     artist: str
     name: str
+    since: str  # when the album was generated, or else when the bot started tracking it
 
 
 class Database:
@@ -121,7 +122,7 @@ class Database:
 
     def pending_albums(self):
         rows = self.execute(
-            "SELECT uuid, artist, name FROM albums"
+            "SELECT uuid, artist, name, coalesce(generated_at, tracked_at) FROM albums"
             " WHERE tracked_at IS NOT NULL AND ratings_posted_at IS NULL"
             " ORDER BY coalesce(last_checked_at, ''), tracked_at, rowid"
         )

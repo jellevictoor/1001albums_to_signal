@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check tracked albums for ratings and post summaries to Signal when >= 80% voted."""
+"""Check tracked albums and post their ratings summary once every member voted, or voting closed."""
 import argparse
-import math
 import sys
+from datetime import UTC, datetime, timedelta
 
 import requests
 
@@ -12,7 +12,8 @@ from database import Database, Vote
 from main import fetch_group_data, open_database
 from signal_client import send_group_message
 
-RATING_THRESHOLD = 0.8  # Post when 80% of members have rated
+# Members who stop voting must not hold a summary back forever
+VOTING_WINDOW = timedelta(days=30)
 # The API allows 3 requests per 60s: one group fetch plus this many album fetches fits without waiting.
 ALBUMS_PER_RUN = 2
 
@@ -30,8 +31,12 @@ def has_rated(review):
     return isinstance(review.get("rating"), (int, float))
 
 
-def format_ratings_message(album, reviews_data):
-    """Format a ratings summary message."""
+def voting_closed(album, now):
+    return now - datetime.fromisoformat(album.since) >= VOTING_WINDOW
+
+
+def format_ratings_message(album, reviews_data, non_voters=()):
+    """Format a ratings summary message; non_voters are listed once voting has closed without them."""
     artist = album.artist
     name = album.name
     reviews = reviews_data.get("reviews", [])
@@ -54,6 +59,7 @@ def format_ratings_message(album, reviews_data):
         if comment:
             entry += f'\n    "{comment}"'
         lines.append(entry)
+    lines.extend(f"  {member}: - not listened" for member in non_voters)
 
     return "\n".join(lines)
 
@@ -81,8 +87,7 @@ def check_pending(db: Database, dry_run):
         print("No members found in group")
         sys.exit(1)
 
-    required_votes = math.ceil(member_count * RATING_THRESHOLD)
-    print(f"Group has {member_count} members, need {required_votes} votes (80%)")
+    print(f"Group has {member_count} members; posting when all voted or after {VOTING_WINDOW.days} days")
 
     for album in batch:
         uuid = album.uuid
@@ -102,15 +107,19 @@ def check_pending(db: Database, dry_run):
             [Vote.from_api(r.get("projectName", "?"), r.get("rating"), r.get("review")) for r in reviews],
             source="rating-check",
         )
-        rated_count = sum(1 for r in reviews if has_rated(r))
-        print(f"  {rated_count}/{member_count} ratings in")
+        voters = {r.get("projectName") for r in reviews if has_rated(r)}
+        non_voters = [m["name"] for m in members if m["name"] not in voters]
+        voted_count = member_count - len(non_voters)
+        print(f"  {voted_count}/{member_count} members voted")
 
-        if rated_count < required_votes:
-            print(f"  Not enough votes yet (need {required_votes})")
+        if non_voters and not voting_closed(album, datetime.now(UTC)):
+            print("  Waiting for the remaining votes")
             continue
 
-        message = format_ratings_message(album, reviews_data)
-        print(f"  Threshold reached! Posting summary.")
+        message = format_ratings_message(album, reviews_data, non_voters)
+        if non_voters:
+            message += f"\n\nVoting closed after {VOTING_WINDOW.days} days ({voted_count}/{member_count} voted)"
+        print("  Posting summary.")
 
         if dry_run:
             print(f"\n--- DRY RUN ---\n{message}\n---\n")
