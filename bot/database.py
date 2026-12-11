@@ -16,7 +16,9 @@ CREATE TABLE IF NOT EXISTS albums (
     data TEXT,
     tracked_at TEXT,
     last_checked_at TEXT,
-    ratings_posted_at TEXT
+    ratings_posted_at TEXT,
+    post_timestamp INTEGER,
+    post_message TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -57,6 +59,13 @@ CREATE INDEX IF NOT EXISTS vote_observations_by_album ON vote_observations (albu
 """
 
 
+# Columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them to existing tables
+ADDED_COLUMNS = [
+    ("albums", "post_timestamp", "INTEGER"),
+    ("albums", "post_message", "TEXT"),
+]
+
+
 def now():
     return datetime.now(UTC).isoformat()
 
@@ -82,6 +91,28 @@ class Vote:
 
 
 @dataclass(frozen=True)
+class AlbumPost:
+    """The album-of-the-day message as sent, so a ratings summary can reply to it."""
+
+    timestamp: int
+    message: str
+
+
+@dataclass(frozen=True)
+class AlbumFacts:
+    data: dict  # the album as the 1001albums API describes it
+    platform_rating: float | None  # the 1001albums "Rating" across all users
+
+
+@dataclass(frozen=True)
+class OpenVotes:
+    """How many still-open albums a member has not rated yet."""
+
+    member: str
+    count: int
+
+
+@dataclass(frozen=True)
 class TrackedAlbum:
     uuid: str
     artist: str
@@ -94,6 +125,13 @@ class Database:
         self.connection = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.executescript(SCHEMA)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self):
+        for table, column, sql_type in ADDED_COLUMNS:
+            existing = {row[1] for row in self.execute(f"PRAGMA table_info({table})")}
+            if column not in existing:
+                self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
 
     def execute(self, sql, params=()):
         return self.connection.execute(sql, params)
@@ -133,6 +171,41 @@ class Database:
 
     def mark_posted(self, uuid, at=None):
         self.execute("UPDATE albums SET ratings_posted_at = ? WHERE uuid = ?", (at or now(), uuid))
+
+    def album_facts(self, uuid):
+        data, platform_rating = self.execute(
+            "SELECT data, global_rating FROM albums WHERE uuid = ?", (uuid,)
+        ).fetchone()
+        return AlbumFacts(json.loads(data) if data else {}, platform_rating)
+
+    def record_album_post(self, uuid, timestamp, message):
+        self.execute(
+            "UPDATE albums SET post_timestamp = ?, post_message = ? WHERE uuid = ?", (timestamp, message, uuid)
+        )
+
+    def album_post(self, uuid):
+        row = self.execute(
+            "SELECT post_timestamp, post_message FROM albums WHERE uuid = ? AND post_timestamp IS NOT NULL", (uuid,)
+        ).fetchone()
+        return AlbumPost(*row) if row else None
+
+    def open_votes(self, members):
+        """Per member, the pending albums whose latest observation shows no rating from them."""
+        placeholders = ", ".join("?" for _ in members)
+        rows = self.execute(
+            "WITH latest AS ("
+            "  SELECT album_uuid, member, rating,"
+            "   row_number() OVER (PARTITION BY album_uuid, member ORDER BY observed_at DESC, id DESC) AS recency"
+            "  FROM vote_observations)"
+            " SELECT latest.member, count(*) FROM latest"
+            " JOIN albums ON albums.uuid = latest.album_uuid"
+            " WHERE latest.recency = 1 AND latest.rating IS NULL"
+            "  AND albums.tracked_at IS NOT NULL AND albums.ratings_posted_at IS NULL"
+            f"  AND latest.member IN ({placeholders})"
+            " GROUP BY latest.member ORDER BY latest.member",
+            list(members),
+        )
+        return [OpenVotes(*row) for row in rows]
 
     def record_votes(self, album_uuid, votes, source, observed_at=None):
         observed_at = observed_at or now()

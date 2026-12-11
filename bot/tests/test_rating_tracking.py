@@ -1,3 +1,5 @@
+import base64
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -5,6 +7,7 @@ import requests
 
 import check_ratings
 from database import Database
+from signal_client import Quote
 
 MEMBERS = [{"name": f"m{i}"} for i in range(5)]
 
@@ -30,7 +33,7 @@ def days_ago(days):
 @pytest.fixture
 def api(monkeypatch):
     """Fake 1001albums API and Signal; records album fetches and sends. Albums in `failing` raise."""
-    api.calls, api.failing, api.sent, api.votes = [], set(), [], 2
+    api.calls, api.failing, api.sent, api.cards, api.votes = [], set(), [], [], 2
 
     def fetch_album_reviews(uuid):
         api.calls.append(uuid)
@@ -38,10 +41,26 @@ def api(monkeypatch):
             raise requests.HTTPError("500 Server Error")
         return reviews(api.votes)
 
-    monkeypatch.setattr(check_ratings, "fetch_group_data", lambda: {"members": MEMBERS})
+    def send_group_message(message, image_base64=None, **options):
+        api.sent.append(SentMessage(message, image_base64, options))
+
+    def render(card):
+        api.cards.append(card)
+        return b"PNG"
+
+    monkeypatch.setattr(check_ratings, "fetch_group_data", lambda: {"name": "nerds", "members": MEMBERS})
     monkeypatch.setattr(check_ratings, "fetch_album_reviews", fetch_album_reviews)
-    monkeypatch.setattr(check_ratings, "send_group_message", api.sent.append)
+    monkeypatch.setattr(check_ratings, "download_cover", lambda album: None)
+    monkeypatch.setattr(check_ratings, "render", render)
+    monkeypatch.setattr(check_ratings, "send_group_message", send_group_message)
     return api
+
+
+@dataclass(frozen=True)
+class SentMessage:
+    text: str
+    image_base64: str | None
+    options: dict
 
 
 def pending(db):
@@ -74,9 +93,9 @@ def test_album_is_posted_with_missing_votes_once_voting_closes(db, api):
 
     check_ratings.check_pending(db, dry_run=False)
 
-    [message] = api.sent
-    assert "Voting closed after 30 days" in message
-    assert "m4: - not listened" in message
+    [card] = api.cards
+    assert card.voting_closed
+    assert card.non_voters == ["m4"]
     assert pending(db) == []
 
 
@@ -90,7 +109,8 @@ def test_voting_window_starts_when_the_album_was_generated(db, api):
     assert len(api.sent) == 1
 
 
-def test_dry_run_posts_nothing_and_leaves_albums_pending(db, api):
+def test_dry_run_saves_the_card_instead_of_posting_it(db, api, monkeypatch, tmp_path):
+    monkeypatch.setattr(check_ratings.config, "PREVIEW_DIR", str(tmp_path / "previews"))
     track(db, "a")
     api.votes = 5
 
@@ -98,6 +118,7 @@ def test_dry_run_posts_nothing_and_leaves_albums_pending(db, api):
 
     assert api.sent == []
     assert pending(db) == ["a"]
+    assert (tmp_path / "previews" / "a.png").read_bytes() == b"PNG"
 
 
 def test_a_run_checks_a_bounded_batch(db, api):
@@ -158,3 +179,51 @@ def test_votes_from_former_members_do_not_complete_an_album(db, api, monkeypatch
     check_ratings.check_pending(db, dry_run=False)
 
     assert api.sent == []
+
+
+def test_ratings_are_posted_as_a_card_replying_to_the_album_post(db, api):
+    track(db, "a")
+    db.record_album_post("a", timestamp=42, message="**Artist – Album a**")
+    api.votes = len(MEMBERS)
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    [sent] = api.sent
+    assert sent.text == "**4.0** · Artist – Album a"
+    assert base64.b64decode(sent.image_base64) == b"PNG"
+    assert sent.options == {"image_type": "image/png", "styled": True, "reply_to": Quote(42, "**Artist – Album a**")}
+
+
+def test_card_lists_members_highest_rating_first(db, api, monkeypatch):
+    track(db, "a")
+    monkeypatch.setattr(check_ratings, "fetch_album_reviews", lambda uuid: {"reviews": [
+        {"projectName": m["name"], "rating": rating, "review": "ok" if rating == 1 else None}
+        for m, rating in zip(MEMBERS, [3, 5, 1, 4, 2])
+    ]})
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    [card] = api.cards
+    assert [(r.member, r.rating, r.review) for r in card.ratings] == [
+        ("m1", 5, None), ("m3", 4, None), ("m0", 3, None), ("m4", 2, None), ("m2", 1, "ok"),
+    ]
+    assert card.group == "nerds"
+
+
+def test_album_without_a_recorded_post_gets_a_plain_card(db, api):
+    track(db, "a")
+    api.votes = len(MEMBERS)
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    assert api.sent[0].options["reply_to"] is None
+
+
+def test_album_closed_without_any_rating_is_retired_without_a_post(db, api):
+    track(db, "a", tracked_at=days_ago(31))
+    api.votes = 0
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    assert api.sent == []
+    assert pending(db) == []

@@ -9,7 +9,7 @@ import requests
 import config
 import journal
 from database import Database
-from signal_client import send_group_message
+from signal_client import escape_styled, send_group_message, sent_timestamp
 
 
 def open_database():
@@ -26,6 +26,14 @@ def fetch_group_data():
     return response.json()
 
 
+def refresh_catalogue(db, member):
+    """Album facts incl. the 1001albums rating; only members' histories carry that rating."""
+    response = journal.request("GET", f"{config.PROJECTS_API_URL}/{member}", timeout=60)
+    response.raise_for_status()
+    for entry in response.json()["history"]:
+        db.catalogue_album(entry["album"], generated_at=entry.get("generatedAt"), global_rating=entry.get("globalRating"))
+
+
 def download_image(url):
     """Download image and return as base64 string."""
     response = journal.request("GET", url, timeout=30)
@@ -33,42 +41,42 @@ def download_image(url):
     return base64.b64encode(response.content).decode("utf-8")
 
 
-def format_message(album, album_number, total_albums):
-    """Format album info as a message."""
-    artist = album.get("artist", "Unknown Artist")
-    name = album.get("name", "Unknown Album")
-    year = album.get("releaseDate", "")[:4] if album.get("releaseDate") else "Unknown"
-    genres = ", ".join(album.get("genres", [])) or "Unknown"
+# Style words that read as one word with their hyphen ("Lo-Fi", "Hip-Hop", "Post-Punk")
+HYPHENATED_PREFIXES = {"lo", "hip", "trip", "post", "neo", "proto", "singer", "j", "k"}
 
-    # Build streaming URLs from IDs
-    spotify_id = album.get("spotifyId", "")
-    apple_music_id = album.get("appleMusicId", "")
-    deezer_id = album.get("deezerId", "")
-    youtube_id = album.get("youtubeMusicId", "")
+STREAMING_LINKS = [
+    ("🟢", "spotifyId", "https://open.spotify.com/album/{}"),
+    ("🍎", "appleMusicId", "https://music.apple.com/album/{}"),
+    ("🎵", "deezerId", "https://deezer.com/album/{}"),
+    ("🔴", "youtubeMusicId", "https://music.youtube.com/playlist?list={}"),
+]
 
-    # Group URL for reviewing
-    review_url = f"https://1001albumsgenerator.com/groups/{config.ALBUMS_PROJECT_NAME}"
 
+def _style_name(slug):
+    words = slug.split("-")
+    if len(words) == 2 and words[0] in HYPHENATED_PREFIXES:
+        return "-".join(w.capitalize() for w in words)
+    return " ".join(w.capitalize() for w in words)
+
+
+def styles_label(album):
+    """The album's finer styles, or its broad genres when it has none."""
+    return ", ".join(_style_name(s) for s in album.get("styles") or album.get("genres") or [])
+
+
+def format_message(album, album_number, total_albums, behind):
+    """The album of the day post; `behind` names who still has open albums to rate."""
+    year = (album.get("releaseDate") or "")[:4]
+    title = escape_styled(f"{album.get('artist', 'Unknown Artist')} – {album.get('name', 'Unknown Album')}")
     lines = [
-        f"🎵 Album of the Day ({album_number}/{total_albums})",
-        "",
-        f"{artist} - {name} ({year})",
-        f"Genre: {genres}",
+        f"**{title}** ({year})" if year else f"**{title}**",
+        f"{escape_styled(styles_label(album))} · #{album_number}/{total_albums}",
         "",
     ]
-
-    if spotify_id:
-        lines.append(f"🟢 https://open.spotify.com/album/{spotify_id}")
-    if apple_music_id:
-        lines.append(f"🍎 https://music.apple.com/album/{apple_music_id}")
-    if deezer_id:
-        lines.append(f"🎵 https://www.deezer.com/album/{deezer_id}")
-    if youtube_id:
-        lines.append(f"🔴 https://music.youtube.com/playlist?list={youtube_id}")
-
-    lines.append(f"\n⭐ Rate & review: {review_url}")
-    lines.append("Don't forget to rate yesterday's album!")
-
+    lines += [f"{icon} {url.format(album[key])}" for icon, key, url in STREAMING_LINKS if album.get(key)]
+    if behind:
+        ordered = sorted(behind, key=lambda o: (o.count, o.member))
+        lines += ["", "Still to rate: " + " · ".join(f"{escape_styled(o.member)} ({o.count})" for o in ordered)]
     return "\n".join(lines)
 
 
@@ -158,9 +166,16 @@ def main(db):
     db.track_album(album)
     print(f"Tracking album for ratings: {album.get('artist')} - {album.get('name')}")
 
+    members = [m["name"] for m in group_data.get("members", [])]
+    if members:
+        try:
+            refresh_catalogue(db, members[0])
+        except requests.RequestException as e:
+            print(f"Could not refresh the album catalogue: {e}")
+
     album_count = group_data.get("numberOfGeneratedAlbums", 0)
     total_albums = group_data.get("totalAlbums", 1001)
-    message = format_message(album,1+ album_count, total_albums)
+    message = format_message(album, album_count + 1, total_albums, behind=db.open_votes(members))
 
     # Try to download cover image
     image_base64 = None
@@ -187,20 +202,20 @@ def main(db):
 
     print("Sending to Signal...")
     try:
-        send_group_message(message, image_base64)
+        result = send_group_message(message, image_base64, styled=True)
         print("Message sent successfully!")
     except requests.RequestException as e:
         print(f"Failed to send Signal message: {e}")
-        if image_base64:
-            print("Retrying without image...")
-            try:
-                send_group_message(message)
-                print("Message sent successfully (without image)!")
-            except requests.RequestException as e2:
-                print(f"Failed to send Signal message without image: {e2}")
-                sys.exit(1)
-        else:
+        if not image_base64:
             sys.exit(1)
+        print("Retrying without image...")
+        try:
+            result = send_group_message(message, styled=True)
+            print("Message sent successfully (without image)!")
+        except requests.RequestException as e2:
+            print(f"Failed to send Signal message without image: {e2}")
+            sys.exit(1)
+    db.record_album_post(album["uuid"], sent_timestamp(result), message)
 
     # Check for milestone
     print(f"Album count: {album_count}")

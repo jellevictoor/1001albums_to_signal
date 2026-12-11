@@ -6,11 +6,11 @@ with source 'backfill'. Rating checks record timestamped observations from then 
 import sys
 import time
 
+import config
 import journal
 from database import Vote
 from main import fetch_group_data, open_database
 
-PROJECTS_API_URL = "https://1001albumsgenerator.com/api/v1/projects"
 API_DELAY = 21  # Seconds between requests (rate limit: 3 req/60s)
 
 
@@ -27,7 +27,7 @@ def main(db):
     members = [m["name"] for m in fetch_group_data()["members"]]
     for member in members:
         time.sleep(API_DELAY)
-        response = journal.request("GET", f"{PROJECTS_API_URL}/{member}", timeout=60)
+        response = journal.request("GET", f"{config.PROJECTS_API_URL}/{member}", timeout=60)
         response.raise_for_status()
         project = response.json()
         import_member_history(db, member, project)
