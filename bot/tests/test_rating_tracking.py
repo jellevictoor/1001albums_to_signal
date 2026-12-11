@@ -1,12 +1,13 @@
 import base64
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import requests
 
 import check_ratings
 from database import Database
+from ratings_card import CHRISTMAS_THEME
 from signal_client import Quote
 
 MEMBERS = [{"name": f"m{i}"} for i in range(5)]
@@ -33,7 +34,7 @@ def days_ago(days):
 @pytest.fixture
 def api(monkeypatch):
     """Fake 1001albums API and Signal; records album fetches and sends. Albums in `failing` raise."""
-    api.calls, api.failing, api.sent, api.cards, api.votes = [], set(), [], [], 2
+    api.calls, api.failing, api.sent, api.cards, api.themes, api.votes = [], set(), [], [], [], 2
 
     def fetch_album_reviews(uuid):
         api.calls.append(uuid)
@@ -44,8 +45,9 @@ def api(monkeypatch):
     def send_group_message(message, image_base64=None, **options):
         api.sent.append(SentMessage(message, image_base64, options))
 
-    def render(card):
+    def render(card, theme):
         api.cards.append(card)
+        api.themes.append(theme)
         return b"PNG"
 
     monkeypatch.setattr(check_ratings, "fetch_group_data", lambda: {"name": "nerds", "members": MEMBERS})
@@ -227,3 +229,13 @@ def test_album_closed_without_any_rating_is_retired_without_a_post(db, api):
 
     assert api.sent == []
     assert pending(db) == []
+
+
+def test_card_theme_follows_the_season(db, api, monkeypatch):
+    monkeypatch.setattr(check_ratings, "today", lambda: date(2026, 12, 24))
+    track(db, "a")
+    api.votes = len(MEMBERS)
+
+    check_ratings.check_pending(db, dry_run=False)
+
+    assert api.themes == [CHRISTMAS_THEME]

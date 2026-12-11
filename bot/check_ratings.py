@@ -3,7 +3,7 @@
 import argparse
 import base64
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -12,7 +12,7 @@ import config
 import journal
 from database import Database, Vote
 from main import fetch_group_data, open_database, styles_label
-from ratings_card import MemberRating, RatingsCard, render
+from ratings_card import MemberRating, RatingsCard, render, theme_for
 from signal_client import Quote, escape_styled, send_group_message
 
 # Members who stop voting must not hold a summary back forever
@@ -74,6 +74,10 @@ def ratings_card(album, facts, ratings, non_voters, group_data):
         platform_rating=facts.platform_rating,
         voting_closed=bool(non_voters),
     )
+
+
+def today():
+    return date.today()
 
 
 def save_preview(uuid, png):
@@ -143,7 +147,7 @@ def check_pending(db: Database, dry_run):
             continue
 
         card = ratings_card(album, db.album_facts(uuid), ratings, non_voters, group_data)
-        png = render(card)
+        png = render(card, theme_for(today()))
         caption = f"**{card.group_average:.1f}** · {escape_styled(f'{album.artist} – {album.name}')}"
         post = db.album_post(uuid)
         reply_to = Quote(post.timestamp, post.message) if post else None

@@ -1,8 +1,22 @@
+import dataclasses
 import io
+from datetime import date
 
-from PIL import Image
+import pytest
+from PIL import Image, ImageChops
 
-from ratings_card import WIDTH, MemberRating, RatingsCard, render
+from ratings_card import (
+    CHRISTMAS_THEME,
+    DEFAULT_THEME,
+    MARGIN,
+    SCORE_COLUMN,
+    SNOWBANK,
+    WIDTH,
+    MemberRating,
+    RatingsCard,
+    render,
+    theme_for,
+)
 
 
 def cover():
@@ -54,3 +68,44 @@ def test_card_renders_without_cover_or_platform_rating():
 
 def test_group_average_counts_only_ratings():
     assert card().group_average == 3.5
+
+
+@pytest.mark.parametrize("day, theme", [
+    (date(2026, 12, 14), DEFAULT_THEME),
+    (date(2026, 12, 15), CHRISTMAS_THEME),
+    (date(2026, 12, 31), CHRISTMAS_THEME),
+    (date(2027, 1, 6), CHRISTMAS_THEME),
+    (date(2027, 1, 7), DEFAULT_THEME),
+    (date(2027, 7, 1), DEFAULT_THEME),
+])
+def test_christmas_theme_runs_from_mid_december_to_epiphany(day, theme):
+    assert theme_for(day) == theme
+
+
+def test_card_is_drawn_in_the_theme_colours():
+    image = Image.open(io.BytesIO(render(card(), CHRISTMAS_THEME))).convert("RGB")
+
+    _, most_used = max(image.getcolors(WIDTH * image.height))
+    assert most_used == CHRISTMAS_THEME.background
+
+
+def test_snowy_card_rests_on_a_snowbank():
+    image = Image.open(io.BytesIO(render(card(), CHRISTMAS_THEME))).convert("RGB")
+
+    assert image.getpixel((WIDTH // 2, image.height - 2)) == SNOWBANK
+
+
+def test_same_card_gets_the_same_snowfall():
+    assert render(card(), CHRISTMAS_THEME) == render(card(), CHRISTMAS_THEME)
+
+
+def test_snow_keeps_clear_of_text(monkeypatch):
+    plain = Image.open(io.BytesIO(render(card(), dataclasses.replace(CHRISTMAS_THEME, snow=False)))).convert("RGB")
+    snowy = Image.open(io.BytesIO(render(card(), CHRISTMAS_THEME))).convert("RGB")
+    name_line = (SCORE_COLUMN, 0, WIDTH - MARGIN, plain.height - 120)
+
+    differing = ImageChops.difference(plain.crop(name_line), snowy.crop(name_line)).convert("L")
+    text_pixels = ImageChops.difference(plain.crop(name_line), Image.new("RGB", differing.size, CHRISTMAS_THEME.background))
+    overlap = ImageChops.multiply(differing.point(lambda v: 255 if v else 0),
+                                  text_pixels.convert("L").point(lambda v: 255 if v > 60 else 0))
+    assert overlap.getbbox() is None
