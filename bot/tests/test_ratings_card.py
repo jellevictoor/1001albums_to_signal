@@ -19,9 +19,9 @@ from ratings_card import (
 )
 
 
-def cover():
+def cover(colour=(180, 40, 40)):
     buffer = io.BytesIO()
-    Image.new("RGB", (64, 64), (180, 40, 40)).save(buffer, format="JPEG")
+    Image.new("RGB", (64, 64), colour).save(buffer, format="JPEG")
     return buffer.getvalue()
 
 
@@ -79,7 +79,39 @@ def test_group_average_counts_only_ratings():
     (date(2027, 7, 1), DEFAULT_THEME),
 ])
 def test_christmas_theme_runs_from_mid_december_to_epiphany(day, theme):
-    assert theme_for(day) == theme
+    assert theme_for(day, cover=None) == theme
+
+
+def test_christmas_overrules_the_cover():
+    assert theme_for(date(2026, 12, 24), cover((30, 60, 200))) == CHRISTMAS_THEME
+
+
+def test_outside_the_holidays_the_palette_comes_from_the_cover():
+    red, green, blue = theme_for(date(2027, 3, 1), cover((30, 60, 200))).background
+
+    assert blue > green > red
+
+
+def test_greyscale_cover_gets_a_quiet_accent():
+    theme = theme_for(date(2027, 3, 1), cover((128, 128, 128)))
+
+    assert max(theme.accent) - min(theme.accent) < 20
+
+
+def luminance(rgb):
+    def channel(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(v) for v in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@pytest.mark.parametrize("colour", [(250, 250, 250), (5, 5, 5), (255, 220, 0), (20, 200, 60), (180, 40, 40)])
+def test_cover_palettes_keep_text_readable(colour):
+    theme = theme_for(date(2027, 3, 1), cover(colour))
+
+    contrast = (luminance(theme.text) + 0.05) / (luminance(theme.background) + 0.05)
+    assert contrast >= 7
 
 
 def test_card_is_drawn_in_the_theme_colours():

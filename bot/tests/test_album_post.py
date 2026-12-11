@@ -98,3 +98,7 @@ def test_album_post_names_who_is_behind(posting):
     main.main(posting.db)
 
     assert posting.sends[0][0].endswith("Still to rate: m2 (1)")
+
+
+def test_acronym_styles_stay_upper_case():
+    assert styles_label({"styles": ["idm", "art-rock"]}) == "IDM, Art Rock"

@@ -1,4 +1,5 @@
 """The ratings summary as an image: cover, group verdict, and every member's rating and review."""
+import colorsys
 import io
 import math
 import random
@@ -13,7 +14,6 @@ WIDTH = 1080
 MARGIN = 72
 COVER_SIZE = 260
 SCORE_COLUMN = MARGIN + 80
-NEUTRAL_ACCENT = (200, 200, 200)
 LIGHTS_BAND = 90
 
 
@@ -24,14 +24,15 @@ class Theme:
     muted: tuple
     review: tuple
     hairline: tuple
-    accent: tuple | None  # None: taken from the album cover
+    accent: tuple
     fairy_lights: bool = False
     snow: bool = False
 
 
+# For a card without cover; otherwise the palette comes from the cover
 DEFAULT_THEME = Theme(
     background=(18, 18, 18), text=(236, 236, 236), muted=(140, 140, 140), review=(178, 178, 178),
-    hairline=(48, 48, 48), accent=None,
+    hairline=(48, 48, 48), accent=(200, 200, 200),
 )
 CHRISTMAS_THEME = Theme(
     background=(14, 36, 27), text=(245, 238, 222), muted=(146, 168, 152), review=(206, 214, 198),
@@ -47,11 +48,44 @@ FLAKES_PER_MEGAPIXEL = 120
 CLEARANCE = 8  # px of open sky kept around text and the cover
 
 
-def theme_for(day):
-    """Christmas from 15 December up to and including Epiphany (6 January)."""
+def _hls(hue, lightness, saturation):
+    return tuple(round(v * 255) for v in colorsys.hls_to_rgb(hue, lightness, saturation))
+
+
+def cover_theme(cover):
+    """Background: the cover's dominant hue, very dark. Accent: its most vivid colour, kept in check.
+
+    Text and lines carry a trace of the background hue so everything belongs together.
+    A greyscale cover gets a quiet blue-grey with an off-white accent.
+    """
+    palette = Image.open(io.BytesIO(cover)).convert("RGB").resize((64, 64)).quantize(colors=8)
+    colours = [(count, colorsys.rgb_to_hls(*(v / 255 for v in rgb)))
+               for count, rgb in palette.convert("RGB").getcolors(64 * 64)]
+    _, (hue, _, saturation) = max(colours, key=lambda c: c[0])
+    _, (vivid_hue, vivid_lightness, vivid_saturation) = max(colours, key=lambda c: c[1][2] * (0.3 + c[0] / 4096))
+    if saturation < 0.12:
+        hue, saturation = vivid_hue if vivid_saturation > 0.2 else 0.62, 0.15
+    tint = min(saturation, 0.45)
+    accent = (232, 228, 220)
+    if vivid_saturation > 0.2:
+        accent = _hls(vivid_hue, min(max(vivid_lightness, 0.58), 0.66), min(max(vivid_saturation, 0.5), 0.68))
+    return Theme(
+        background=_hls(hue, 0.10, tint),
+        text=_hls(hue, 0.93, 0.25),
+        muted=_hls(hue, 0.62, 0.12),
+        review=_hls(hue, 0.77, 0.12),
+        hairline=_hls(hue, 0.19, tint * 0.7),
+        accent=accent,
+    )
+
+
+def theme_for(day, cover):
+    """Christmas from 15 December up to and including Epiphany (6 January); otherwise the cover's colours."""
     if (day.month == 12 and day.day >= 15) or (day.month == 1 and day.day <= 6):
         return CHRISTMAS_THEME
-    return DEFAULT_THEME
+    if cover is None:
+        return DEFAULT_THEME
+    return cover_theme(cover)
 
 
 @dataclass(frozen=True)
@@ -92,22 +126,6 @@ LABEL = _font("Inter-Regular.ttf", 30)
 SCORE = _font("Inter-Bold.ttf", 64)
 NAME = _font("Inter-Medium.ttf", 40)
 REVIEW_TEXT = _font("SourceSerif4-It.ttf", 34)
-
-
-def _accent(cover, theme):
-    """The theme's accent, or else the cover's most prominent saturated colour, lifted to read on dark."""
-    if theme.accent is not None:
-        return theme.accent
-    if cover is None:
-        return NEUTRAL_ACCENT
-    palette = cover.resize((64, 64)).quantize(colors=8).convert("RGB").getcolors(64 * 64)
-
-    def saturation(rgb):
-        return max(rgb) - min(rgb)
-
-    _, rgb = max(palette, key=lambda c: (saturation(c[1]) > 40, c[0] * saturation(c[1])))
-    scale = 200 / max(max(rgb), 1)
-    return tuple(min(255, int(v * scale)) for v in rgb)
 
 
 def _wrap(draw, text, font, width):
@@ -261,7 +279,7 @@ def _snowbank(canvas):
 def render(card, theme=DEFAULT_THEME):
     """PNG bytes of the ratings card."""
     cover = Image.open(io.BytesIO(card.cover)).convert("RGB") if card.cover else None
-    accent = _accent(cover, theme)
+    accent = theme.accent
     canvas = _Canvas(theme)
     if theme.fairy_lights:
         _fairy_lights(canvas)

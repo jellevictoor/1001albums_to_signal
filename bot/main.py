@@ -44,6 +44,8 @@ def download_image(url):
 # Style words that read as one word with their hyphen ("Lo-Fi", "Hip-Hop", "Post-Punk")
 HYPHENATED_PREFIXES = {"lo", "hip", "trip", "post", "neo", "proto", "singer", "j", "k"}
 
+ACRONYM_STYLES = {"idm", "edm", "ebm"}
+
 STREAMING_LINKS = [
     ("🟢", "spotifyId", "https://open.spotify.com/album/{}"),
     ("🍎", "appleMusicId", "https://music.apple.com/album/{}"),
@@ -53,6 +55,8 @@ STREAMING_LINKS = [
 
 
 def _style_name(slug):
+    if slug in ACRONYM_STYLES:
+        return slug.upper()
     words = slug.split("-")
     if len(words) == 2 and words[0] in HYPHENATED_PREFIXES:
         return "-".join(w.capitalize() for w in words)

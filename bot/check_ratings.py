@@ -147,7 +147,7 @@ def check_pending(db: Database, dry_run):
             continue
 
         card = ratings_card(album, db.album_facts(uuid), ratings, non_voters, group_data)
-        png = render(card, theme_for(today()))
+        png = render(card, theme_for(today(), card.cover))
         caption = f"**{card.group_average:.1f}** · {escape_styled(f'{album.artist} – {album.name}')}"
         post = db.album_post(uuid)
         reply_to = Quote(post.timestamp, post.message) if post else None
