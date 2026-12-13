@@ -3,7 +3,7 @@ import sys
 import pytest
 
 import main
-from database import AlbumPost, Database, OpenVotes, Vote
+from database import AlbumPost, Database, OpenVotes
 from main import format_message, styles_label
 
 PAVEMENT = {
@@ -77,7 +77,9 @@ def posting(monkeypatch, tmp_path):
         return [{"timestamp": "1797016324192"}]
 
     monkeypatch.setattr(main, "fetch_group_data", lambda: group)
-    monkeypatch.setattr(main, "refresh_catalogue", lambda db, member: None)
+    posting.histories = {"m1": [], "m2": []}
+    monkeypatch.setattr(main, "fetch_history", lambda member: posting.histories[member])
+    monkeypatch.setattr(main, "API_DELAY", 0)
     monkeypatch.setattr(main, "send_group_message", send_group_message)
     monkeypatch.setattr(sys, "argv", ["main.py"])
     return posting
@@ -91,13 +93,30 @@ def test_album_post_is_sent_styled_and_remembered_for_the_ratings_reply(posting)
     assert posting.db.album_post("pav") == AlbumPost(1797016324192, message)
 
 
-def test_album_post_names_who_is_behind(posting):
-    posting.db.track_album({"uuid": "older", "artist": "A", "name": "B"})
-    posting.db.record_votes("older", [Vote.from_api("m2", None, None)], source="rating-check")
+def history_entry(uuid, rating, generated_at):
+    return {"album": {"uuid": uuid, "artist": "A", "name": uuid}, "rating": rating, "generatedAt": generated_at}
+
+
+def test_album_post_names_who_is_behind_over_their_whole_history(posting):
+    posting.histories["m1"] = [history_entry("old", 3, "2026-01-01T04:15:00Z"),
+                               history_entry("yesterday", None, "2026-12-12T04:15:00Z")]
+    posting.histories["m2"] = [history_entry("old", None, "2026-01-01T04:15:00Z"),
+                               history_entry("yesterday", None, "2026-12-12T04:15:00Z")]
 
     main.main(posting.db)
 
     assert posting.sends[0][0].endswith("Still to rate: m2 (1)")
+
+
+def test_the_album_that_opened_for_rating_this_morning_is_not_yet_due(posting):
+    posting.histories["m1"] = [history_entry("old", 3, "2026-12-11T04:15:00Z"),
+                               history_entry("yesterday", None, "2026-12-12T04:15:00Z")]
+    posting.histories["m2"] = [history_entry("old", 3, "2026-12-11T04:15:00Z"),
+                               history_entry("yesterday", None, "2026-12-12T04:15:00Z")]
+
+    main.main(posting.db)
+
+    assert "Still to rate" not in posting.sends[0][0]
 
 
 def test_acronym_styles_stay_upper_case():

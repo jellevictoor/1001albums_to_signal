@@ -106,7 +106,7 @@ class AlbumFacts:
 
 @dataclass(frozen=True)
 class OpenVotes:
-    """How many still-open albums a member has not rated yet."""
+    """How many albums of the group's history a member has not rated yet."""
 
     member: str
     count: int
@@ -189,21 +189,20 @@ class Database:
         ).fetchone()
         return AlbumPost(*row) if row else None
 
-    def open_votes(self, members):
-        """Per member, the pending albums whose latest observation shows no rating from them."""
+    def open_votes(self, members, excluding=()):
+        """Per member, the albums of all history whose latest observation shows no rating from them."""
         placeholders = ", ".join("?" for _ in members)
+        excluded = ", ".join("?" for _ in excluding)
         rows = self.execute(
             "WITH latest AS ("
             "  SELECT album_uuid, member, rating,"
             "   row_number() OVER (PARTITION BY album_uuid, member ORDER BY observed_at DESC, id DESC) AS recency"
             "  FROM vote_observations)"
-            " SELECT latest.member, count(*) FROM latest"
-            " JOIN albums ON albums.uuid = latest.album_uuid"
-            " WHERE latest.recency = 1 AND latest.rating IS NULL"
-            "  AND albums.tracked_at IS NOT NULL AND albums.ratings_posted_at IS NULL"
-            f"  AND latest.member IN ({placeholders})"
-            " GROUP BY latest.member ORDER BY latest.member",
-            list(members),
+            " SELECT member, count(*) FROM latest"
+            " WHERE recency = 1 AND rating IS NULL"
+            f"  AND member IN ({placeholders}) AND album_uuid NOT IN ({excluded})"
+            " GROUP BY member ORDER BY member",
+            [*members, *excluding],
         )
         return [OpenVotes(*row) for row in rows]
 

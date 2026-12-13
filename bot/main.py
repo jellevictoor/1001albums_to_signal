@@ -8,7 +8,7 @@ import requests
 
 import config
 import journal
-from database import Database
+from database import Database, Vote
 from signal_client import escape_styled, send_group_message, sent_timestamp
 
 
@@ -26,12 +26,37 @@ def fetch_group_data():
     return response.json()
 
 
-def refresh_catalogue(db, member):
-    """Album facts incl. the 1001albums rating; only members' histories carry that rating."""
+API_DELAY = 21  # Seconds between history fetches (rate limit: 3 req/60s)
+
+
+def fetch_history(member):
+    """A member's albums so far, each with their vote; the current album is not in it yet."""
     response = journal.request("GET", f"{config.PROJECTS_API_URL}/{member}", timeout=60)
     response.raise_for_status()
-    for entry in response.json()["history"]:
-        db.catalogue_album(entry["album"], generated_at=entry.get("generatedAt"), global_rating=entry.get("globalRating"))
+    return response.json()["history"]
+
+
+def import_history(db, member, history, source):
+    """Album facts incl. the 1001albums rating, and the member's vote on each."""
+    for entry in history:
+        album = entry["album"]
+        db.catalogue_album(album, generated_at=entry.get("generatedAt"), global_rating=entry.get("globalRating"))
+        db.record_votes(album["uuid"], [Vote.from_api(member, entry.get("rating"), entry.get("review"))], source=source)
+
+
+def refresh_histories(db, members):
+    """Every member's votes as they stand now; returns the album that opened for rating this morning."""
+    newest = None
+    for member in members:
+        time.sleep(API_DELAY)
+        try:
+            history = fetch_history(member)
+        except requests.RequestException as e:
+            print(f"Could not refresh the history of {member}: {e}")
+            continue
+        import_history(db, member, history, source="history")
+        newest = max([newest, *history], key=lambda entry: (entry or {}).get("generatedAt") or "")
+    return newest["album"]["uuid"] if newest else None
 
 
 def download_image(url):
@@ -171,15 +196,13 @@ def main(db):
     print(f"Tracking album for ratings: {album.get('artist')} - {album.get('name')}")
 
     members = [m["name"] for m in group_data.get("members", [])]
-    if members:
-        try:
-            refresh_catalogue(db, members[0])
-        except requests.RequestException as e:
-            print(f"Could not refresh the album catalogue: {e}")
+    # Members rate an album the day after it was posted, so the one that opened this morning is not due yet
+    just_opened = refresh_histories(db, members)
+    behind = db.open_votes(members, excluding=[just_opened] if just_opened else [])
 
     album_count = group_data.get("numberOfGeneratedAlbums", 0)
     total_albums = group_data.get("totalAlbums", 1001)
-    message = format_message(album, album_count + 1, total_albums, behind=db.open_votes(members))
+    message = format_message(album, album_count + 1, total_albums, behind=behind)
 
     # Try to download cover image
     image_base64 = None

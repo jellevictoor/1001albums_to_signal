@@ -76,17 +76,26 @@ def test_album_post_is_remembered_for_replies(db):
     assert db.album_post("unknown") is None
 
 
-def test_open_votes_count_unrated_pending_albums_per_current_member(db):
-    for uuid in ("a", "b", "posted"):
-        db.track_album(album(uuid))
+def test_open_votes_count_unrated_albums_of_all_history_per_current_member(db):
+    db.track_album(album("a"))
+    db.track_album(album("posted"))
     db.mark_posted("posted")
+    db.catalogue_album(album("history"))
     db.record_votes("a", [Vote.from_api("m1", None, None), Vote.from_api("m2", 4, None),
                           Vote.from_api("former", None, None)], source="rating-check")
-    db.record_votes("b", [Vote.from_api("m1", "did-not-listen", None), Vote.from_api("m2", None, None)],
+    db.record_votes("posted", [Vote.from_api("m1", "did-not-listen", None), Vote.from_api("m2", None, None)],
                     source="rating-check")
-    db.record_votes("posted", [Vote.from_api("m1", None, None)], source="rating-check")
+    db.record_votes("history", [Vote.from_api("m1", None, None)], source="history")
 
-    assert db.open_votes(["m1", "m2"]) == [OpenVotes("m1", 2), OpenVotes("m2", 1)]
+    assert db.open_votes(["m1", "m2"]) == [OpenVotes("m1", 3), OpenVotes("m2", 1)]
+
+
+def test_open_votes_leave_out_the_excluded_albums(db):
+    for uuid in ("old", "just-opened"):
+        db.catalogue_album(album(uuid))
+        db.record_votes(uuid, [Vote.from_api("m1", None, None)], source="history")
+
+    assert db.open_votes(["m1"], excluding=["just-opened"]) == [OpenVotes("m1", 1)]
 
 
 def test_open_votes_follow_the_latest_observation(db):
